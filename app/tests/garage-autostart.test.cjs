@@ -34,5 +34,19 @@ const auto = require('../service/garage-autostart.js');
   tick(); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
   assert.deepEqual(launched, ['GarageHome.launcher']);
   assert.ok(cmds.some(c => /app_launcher -k com\.samsung\.tv\.csfs/.test(c)), 'Samsung Home closed after the fallback');
-  console.log('PASS garage autostart: Samsung Home closed after Home and after leaving an app, Autorun switched off once');
+  // After power-on: Garage Home is opened again only if the TV's own screens took over, never over an app.
+  for (const [fg, expected] of [['org.tizen.tv-viewer', 2], ['3201907018807.Netflix', 1]]) {
+    const realSetInterval = global.setInterval, realSetTimeout = global.setTimeout, realGet = require('http').get;
+    let tick; const timeouts = [];
+    global.setInterval = fn => { tick = fn; return {unref() {}}; };
+    global.setTimeout = fn => { timeouts.push(fn); return 0; };
+    require('http').get = (opts, cb) => { const res = new (require('events'))(); process.nextTick(() => { cb(res); res.emit('data', JSON.stringify({device: {PowerState: 'on'}})); res.emit('end'); }); const req = new (require('events'))(); req.destroy = () => {}; return req; };
+    const opened = [];
+    auto.start(() => true, id => { opened.push(id); return Promise.resolve(); }, () => Promise.resolve(fg));
+    tick(); for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+    while (timeouts.length) { timeouts.shift()(); for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); }
+    global.setInterval = realSetInterval; global.setTimeout = realSetTimeout; require('http').get = realGet;
+    assert.equal(opened.length, fg === 'org.tizen.tv-viewer' ? 3 : 1, fg + ': Garage Home opened ' + opened.length + ' times');
+  }
+  console.log('PASS garage autostart: Samsung Home closed after Home and after leaving an app, Autorun switched off once, power-on retries leave your apps alone');
 })().catch(e => { console.error(e); process.exitCode = 1; });

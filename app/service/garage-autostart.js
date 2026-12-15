@@ -67,7 +67,9 @@ function start(agentReady, launch, foreground, execute) {
             if (!foreground || tries >= MAX_TRIES) return;
             setTimeout(function () {
                 if (Date.now() - since > RETRY_WINDOW_MS) return;
-                foreground().then(function (id) { if (id && id.indexOf(APP_ID) < 0) attempt(tries + 1, since); }, function () {});
+                // Try again only when the TV's own startup screens took over (Live TV, Samsung Home, menus).
+                // An app the viewer opened meanwhile (Netflix, YouTube…) is left alone.
+                foreground().then(function (id) { if (id && id.indexOf(APP_ID) < 0 && NOT_AN_APP.test(id)) attempt(tries + 1, since); }, function () {});
             }, CHECK_AFTER_MS);
         });
     }
