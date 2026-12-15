@@ -23,8 +23,8 @@ function run(data) {
   return out;
 }
 const quiet = run([{key: 'action', value: ['start-service']}]);
-assert.match(quiet.cls, /garage-quiet/); assert.deepEqual(quiet.launched, ['vetrotvapp.svc']); assert.equal(quiet.exits, 1);
-assert.equal(quiet.timers[0].ms, 3000);
+assert.match(quiet.cls, /garage-quiet/); assert.deepEqual(quiet.launched, ['vetrotvapp.svc', 'GarageHome.launcher']); assert.equal(quiet.exits, 1);
+assert.deepEqual(quiet.timers.map(t => t.ms), [1200, 1600], 'Garage Home is opened again before the page closes');
 const normal = run([]);
 assert.equal(normal.cls, ''); assert.equal(normal.launched.length, 0); assert.equal(normal.exits, 0);
-console.log('PASS garage quiet start: start-service opens hidden, starts the service and closes; a normal open is untouched');
+console.log('PASS garage quiet start: start-service opens hidden, starts the service, reopens Garage Home and closes; a normal open is untouched');
