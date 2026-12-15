@@ -3,6 +3,24 @@
 <head><meta charset="utf-8"><title>Vetro</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="$WEBAPIS/webapis/webapis.js"></script>
+<style>html.garage-quiet,html.garage-quiet body{background:#0b1112!important}html.garage-quiet body>*{display:none!important}</style>
+<script data-garage>
+// Local change for Garage Home: Garage Home opens this app with action=start-service only to start the background service
+// (at power-on Garage Home can be up before it). Then the page stays hidden, its own checks start the service as usual,
+// and it closes after a few seconds, so the TV never shows Vetro's screen.
+(function () {
+  try {
+    var req = tizen.application.getCurrentApplication().getRequestedAppControl();
+    var data = (req && req.appControl && req.appControl.data) || [];
+    var quiet = false;
+    for (var i = 0; i < data.length; i++) if (data[i].key === 'action' && data[i].value && data[i].value[0] === 'start-service') quiet = true;
+    if (!quiet) return;
+    document.documentElement.className += ' garage-quiet';
+    try { tizen.application.launch('vetrotvapp.svc', function () {}, function () {}); } catch (e) {}
+    setTimeout(function () { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }, 3000);
+  } catch (e) {}
+})();
+</script>
 <style>
 /* Values from design-system/tokens.css (dark), status colours from the dashboard. Static page: solid surfaces,
    no blur, no animation. Flex without gap and ES5 only, so older TV runtimes draw it the same. */
