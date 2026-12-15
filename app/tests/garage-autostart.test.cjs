@@ -1,23 +1,38 @@
 'use strict';
-// Garage Home additions: Samsung's Home is closed after Garage Home opens, and Autorun Smart Hub is switched off once.
+// Garage Home on top of the Custom launcher: open it at power-on, and again when leaving an app falls back to the TV's own screens.
 const assert = require('assert').strict;
+const EventEmitter = require('events');
+const http = require('http');
 const auto = require('../service/garage-autostart.js');
+const flush = async (n) => { for (let i = 0; i < (n || 6); i++) await new Promise(r => setImmediate(r)); };
+
+// Runs start() with fake timers and a TV that reports "on"; returns the apps it opened.
+async function powerOn(foregroundApp, on) {
+  const realInterval = global.setInterval, realTimeout = global.setTimeout, realGet = http.get;
+  const intervals = [], timeouts = [], opened = [];
+  global.setInterval = fn => { intervals.push(fn); return {unref() {}}; };
+  global.setTimeout = fn => { timeouts.push(fn); return 0; };
+  http.get = (opts, cb) => {
+    const res = new EventEmitter(), req = new EventEmitter(); req.destroy = () => {};
+    process.nextTick(() => { cb(res); res.emit('data', JSON.stringify({device: {PowerState: 'on'}})); res.emit('end'); });
+    return req;
+  };
+  try {
+    auto.start(() => on, () => true, id => { opened.push(id); return Promise.resolve(); }, () => Promise.resolve(foregroundApp));
+    intervals[0](); await flush();
+    while (timeouts.length) { timeouts.shift()(); await flush(); }
+  } finally { global.setInterval = realInterval; global.setTimeout = realTimeout; http.get = realGet; }
+  return opened;
+}
 
 (async () => {
-  // homeGuard runs one background shell that closes Samsung's Home five times over about 3 s.
-  const ran = [];
-  await auto.homeGuard(cmd => { ran.push(cmd); return Promise.resolve({exit_code: 0}); });
-  assert.equal(ran.length, 1);
-  assert.equal((ran[0].match(/app_launcher -k com\.samsung\.tv\.csfs/g) || []).length, 5);
-  assert.match(ran[0], /&$/, 'runs in the background');
-  await auto.homeGuard(() => Promise.reject(new Error('agent gone')));   // never throws
+  // Power-on: retried while the TV's own screens are in front, never over an app the viewer opened.
+  assert.equal((await powerOn('org.tizen.tv-viewer', true)).length, 3);
+  assert.equal((await powerOn('3201907018807.Netflix', true)).length, 1);
+  // Nothing at all unless the Custom launcher is on with Garage Home.
+  assert.equal((await powerOn('org.tizen.tv-viewer', false)).length, 0);
 
-  // Autorun: only switched off when it was on, and only the first time (a backup file marks it).
-  assert.match(auto.AUTORUN_OFF, /if \[ ! -f "\$b" \]/);
-  assert.match(auto.AUTORUN_OFF, /\[ "\$v" = 1 \] && vconftool set -f -t int db\/menu\/smart_hub\/ontvsetting\/auto_start 0/);
-  assert.match(auto.AUTORUN_RESTORE, /vconftool set -f -t int db\/menu\/smart_hub\/ontvsetting\/auto_start "\$\(cat "\$b"\)"/);
-
-  // Leaving an app that falls back to Samsung's Home: Garage Home opens and Samsung's Home is closed.
+  // Leaving an app that falls back to Samsung's Home: Garage Home opens and Samsung's Home is closed behind it.
   const cmds = [], launched = [];
   let fg = 'MCmYXNxgcu.DisneyPlus';
   const execute = cmd => {
@@ -25,28 +40,17 @@ const auto = require('../service/garage-autostart.js');
     if (/current_fullscreen_appid/.test(cmd)) return Promise.resolve({stdout: 'memory/appfw/current_fullscreen_appid, value = ' + fg + ' (string)\n'});
     return Promise.resolve({exit_code: 0});
   };
-  const realSetInterval = global.setInterval; let tick;
+  const realInterval = global.setInterval; let tick;
   global.setInterval = fn => { tick = fn; return {unref() {}}; };
-  auto.watchExits(() => true, id => { launched.push(id); return Promise.resolve(); }, execute);
-  global.setInterval = realSetInterval;
-  tick(); await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+  auto.watchExits(() => true, () => true, id => { launched.push(id); return Promise.resolve(); }, execute);
+  global.setInterval = realInterval;
+  tick(); await flush();
   fg = 'com.samsung.tv.csfs';
-  tick(); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  tick(); await flush();
   assert.deepEqual(launched, ['GarageHome.launcher']);
-  assert.ok(cmds.some(c => /app_launcher -k com\.samsung\.tv\.csfs/.test(c)), 'Samsung Home closed after the fallback');
-  // After power-on: Garage Home is opened again only if the TV's own screens took over, never over an app.
-  for (const [fg, expected] of [['org.tizen.tv-viewer', 2], ['3201907018807.Netflix', 1]]) {
-    const realSetInterval = global.setInterval, realSetTimeout = global.setTimeout, realGet = require('http').get;
-    let tick; const timeouts = [];
-    global.setInterval = fn => { tick = fn; return {unref() {}}; };
-    global.setTimeout = fn => { timeouts.push(fn); return 0; };
-    require('http').get = (opts, cb) => { const res = new (require('events'))(); process.nextTick(() => { cb(res); res.emit('data', JSON.stringify({device: {PowerState: 'on'}})); res.emit('end'); }); const req = new (require('events'))(); req.destroy = () => {}; return req; };
-    const opened = [];
-    auto.start(() => true, id => { opened.push(id); return Promise.resolve(); }, () => Promise.resolve(fg));
-    tick(); for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
-    while (timeouts.length) { timeouts.shift()(); for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); }
-    global.setInterval = realSetInterval; global.setTimeout = realSetTimeout; require('http').get = realGet;
-    assert.equal(opened.length, fg === 'org.tizen.tv-viewer' ? 3 : 1, fg + ': Garage Home opened ' + opened.length + ' times');
-  }
-  console.log('PASS garage autostart: Samsung Home closed after Home and after leaving an app, Autorun switched off once, power-on retries leave your apps alone');
+  assert.equal((cmds.filter(c => /app_launcher -k com\.samsung\.tv\.csfs/.test(c))[0].match(/app_launcher -k/g) || []).length, 5);
+
+  // homeGuard never throws, even without root.
+  await auto.homeGuard(() => Promise.reject(new Error('agent gone')));
+  console.log('PASS garage autostart: power-on retries only over the TV\'s own screens, off unless the Custom launcher is Garage Home, leaving an app returns to it');
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -9,7 +9,7 @@ namespace Launcher.Core
     /// </summary>
     internal static class IconPrep
     {
-        public const int MaxSide = 256;
+        public const int MaxSide = DockLayout.FocusIcon;
         public const int MinSide = 32;
 
         /// <summary>Below this share of opaque pixels an icon is a loose logo, not a filled tile.</summary>
@@ -32,17 +32,18 @@ namespace Launcher.Core
         public static float RimWidth(int side) { return Math.Max(1f, side / (float)DockLayout.FocusIcon); }
 
         /// <summary>The square the finished icon will have for a w x h source.</summary>
-        public static int SideFor(int w, int h)
+        /// <param name="maxSide">The largest side worth keeping: a list that draws its icons small asks for less (less to compute, less memory).</param>
+        public static int SideFor(int w, int h, int maxSide = MaxSide)
         {
-            return Math.Max(MinSide, Math.Min(MaxSide, Math.Max(w, h)));
+            return Math.Max(MinSide, Math.Min(maxSide, Math.Max(w, h)));
         }
 
         /// <summary>Returns the finished icon: <see cref="SideFor"/> x <see cref="SideFor"/> pixels.</summary>
-        public static uint[] Prepare(uint[] src, int w, int h)
+        public static uint[] Prepare(uint[] src, int w, int h, int maxSide = MaxSide)
         {
-            if (w <= 0 || h <= 0 || src == null || src.Length < w * h) throw new ArgumentException("bad icon size");
+            if (w <= 0 || h <= 0 || src == null || (long)src.Length < (long)w * h) throw new ArgumentException("bad icon size");
             // Big pictures (some apps ship a full-screen banner as their icon) are first brought down by whole halvings.
-            int side = SideFor(w, h);
+            int side = SideFor(w, h, maxSide);
             while (Math.Max(w, h) >= 2 * side && w > 1 && h > 1) { src = Halve(src, w, h); w = (w + 1) / 2; h = (h + 1) / 2; }
             bool square = w == h;
             bool filled = Coverage(src) >= LooseCoverage;
@@ -51,13 +52,10 @@ namespace Launcher.Core
                 outPx = w == side ? (uint[])src.Clone() : Scale(src, w, h, side, side);
             else if (filled)
             {
-                // Not square but opaque (a wide banner): never cropped. A blurred stretch of the picture fills
-                // the square and the whole picture sits in the middle of it.
-                outPx = Scale(src, w, h, side, side);
-                Blur(outPx, side, Math.Max(2, side / 10));
-                int fw = w >= h ? side : Math.Max(1, (int)Math.Round(side * (double)w / h));
-                int fh = h >= w ? side : Math.Max(1, (int)Math.Round(side * (double)h / w));
-                Over(outPx, side, Scale(src, w, h, fw, fh), fw, fh, (side - fw) / 2, (side - fh) / 2);
+                // Not square but opaque (a wide banner): it fills the tile, cut to its middle square. A blurred stretch of the
+                // picture above and below the whole one came out as coloured noise on the TV (a Discord report, 2026-11-21).
+                int c = Math.Min(w, h);
+                outPx = Scale(Crop(src, w, (w - c) / 2, (h - c) / 2, c, c), c, c, side, side);
             }
             else
             {
@@ -80,7 +78,7 @@ namespace Launcher.Core
         /// </summary>
         public static int DominantColor(uint[] src, int w, int h)
         {
-            if (w <= 0 || h <= 0 || src == null || src.Length < w * h) return -1;
+            if (w <= 0 || h <= 0 || src == null || (long)src.Length < (long)w * h) return -1;
             const int n = 48;
             uint[] s = Scale(src, w, h, n, n);
             double r = 0, g = 0, b = 0, wt = 0;
@@ -98,6 +96,36 @@ namespace Launcher.Core
             }
             if (wt <= 0) return -1;
             return ((int)Math.Round(r / wt) << 16) | ((int)Math.Round(g / wt) << 8) | (int)Math.Round(b / wt);
+        }
+
+        /// <summary>The least colour (max - min channel, 0..255) an icon needs for a glow of its own; below it the glow is the ice one.</summary>
+        public const int GlowMinChroma = 40;
+        /// <summary>The glow's lightness range (HSL) and its most saturation: a glow is a light, never darker than the bar.</summary>
+        public const double GlowMinL = 0.55, GlowMaxL = 0.72, GlowMaxS = 0.75;
+
+        /// <summary>
+        /// The glow colour for an icon's dominant colour (<see cref="DominantColor"/>), or -1 for the ice glow. The plain average of a
+        /// dark icon gave a glow darker than the slate bar (the TV icon's #2B3848, TV Plus's grey #5A5E66: a smudge, not a light, preview
+        /// 2026-12-10). Greys and near-greys take the ice glow; a colour keeps its hue and is lifted into a light's range.
+        /// </summary>
+        public static int GlowLight(int rgb)
+        {
+            if (rgb < 0) return -1;
+            int ri = (rgb >> 16) & 0xFF, gi = (rgb >> 8) & 0xFF, bi = rgb & 0xFF;
+            int mx = Math.Max(ri, Math.Max(gi, bi)), mn = Math.Min(ri, Math.Min(gi, bi));
+            if (mx - mn < GlowMinChroma) return -1;
+            double r = ri / 255.0, g = gi / 255.0, b = bi / 255.0, max = mx / 255.0, min = mn / 255.0, d = max - min;
+            double l = (max + min) / 2, s = d / (1 - Math.Abs(2 * l - 1)), h;
+            if (max == r) h = 60 * (((g - b) / d) % 6);
+            else if (max == g) h = 60 * ((b - r) / d + 2);
+            else h = 60 * ((r - g) / d + 4);
+            if (h < 0) h += 360;
+            l = Math.Max(GlowMinL, Math.Min(GlowMaxL, l));
+            s = Math.Min(GlowMaxS, s);
+            double c = (1 - Math.Abs(2 * l - 1)) * s, x = c * (1 - Math.Abs(h / 60 % 2 - 1)), m = l - c / 2, rr, gg, bb;
+            if (h < 60) { rr = c; gg = x; bb = 0; } else if (h < 120) { rr = x; gg = c; bb = 0; } else if (h < 180) { rr = 0; gg = c; bb = x; }
+            else if (h < 240) { rr = 0; gg = x; bb = c; } else if (h < 300) { rr = x; gg = 0; bb = c; } else { rr = c; gg = 0; bb = x; }
+            return ((int)Math.Round((rr + m) * 255) << 16) | ((int)Math.Round((gg + m) * 255) << 8) | (int)Math.Round((bb + m) * 255);
         }
 
         /// <summary>
@@ -242,6 +270,14 @@ namespace Launcher.Core
         }
 
         /// <summary>Bilinear resize of premultiplied ARGB, with edge clamping.</summary>
+        /// <summary>The <paramref name="cw"/> x <paramref name="ch"/> part of a <paramref name="w"/>-wide picture that starts at (x, y).</summary>
+        public static uint[] Crop(uint[] src, int w, int x, int y, int cw, int ch)
+        {
+            var px = new uint[cw * ch];
+            for (int r = 0; r < ch; r++) Array.Copy(src, (y + r) * w + x, px, r * cw, cw);
+            return px;
+        }
+
         public static uint[] Scale(uint[] src, int w, int h, int dw, int dh)
         {
             var dst = new uint[dw * dh];

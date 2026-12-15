@@ -24,8 +24,10 @@ SIGNATURES = {
 }
 
 
-SECTIONS = ('platform', 'device', 'inventory', 'settings', 'catalog', 'monitor', 'startup', 'network', 'dns', 'mqtt', 'privacy', 'hbbtv', 'launcher', 'quickWins', 'components', 'probe', 'serviceApis')
+SERVICE_METADATA = {'unsupported': 'Not needed: this firmware does not know the key', 'unregistered': 'Vetro\'s service is not in the TV registry', 'present': 'Already there', 'added': 'Added by Vetro', 'failed': 'The write did not stick'}
+SECTIONS = ('platform', 'device', 'inventory', 'settings', 'catalog', 'monitor', 'startup', 'network', 'dns', 'mqtt', 'privacy', 'hbbtv', 'launcher', 'tuner', 'input', 'selfUpdate', 'quickWins', 'firmware', 'factoryTest', 'components', 'probe', 'serviceApis')
 STATUSES = ('unavailable', 'timeout')
+INPUT_SWITCH_VIA = {'key': "by the TV's input key", 'launcher': "by the launcher's request", 'key-then-launcher': "by the launcher's request after the TV's key was not confirmed"}
 REASONS = {
     'no-root-agent': 'no root agent connected',
     'command-timeout': 'command timed out',
@@ -37,6 +39,31 @@ REASONS = {
     'not-requested': 'not requested',
     'error': 'error',
 }
+
+
+STEP_NAMES = {'serviceLaunch', 'tizenObject', 'webapisObject', 'productinfo', 'supportedKeys', 'serviceReach', 'remoteApi8001', 'systeminfoBattery', 'apps', 'packages'}
+
+
+def screen_progress(screen):
+    # How far the Vetro screen on the TV got before it sent the report it left behind.
+    if not isinstance(screen, dict):
+        return 'Unknown (report from an older Vetro screen, or the screen never sent one)'
+    def count(v):
+        return v if type(v) is int and 0 <= v <= 100 else None
+    done, total, nxt = count(screen.get('done')), count(screen.get('of')), screen.get('next')
+    slow = [s for s in screen.get('slow') or [] if s in STEP_NAMES] if isinstance(screen.get('slow'), list) else []
+    secs = screen.get('elapsedSeconds')
+    took = f' in about {secs} s' if type(secs) is int and 0 <= secs < 10**6 else ''
+    if screen.get('partial') is True:
+        text = f'Stopped after step {done} of {total}' if done is not None and total is not None else 'Stopped before the end'
+        text += (f' (next: {nxt})' if nxt in STEP_NAMES else '') + took + '; the screen was closed or stuck'
+    elif screen.get('partial') is False:
+        text = 'All steps finished' + took
+    else:
+        text = 'Unknown'
+    if slow:
+        text += '; no answer in time: ' + ', '.join(slow)
+    return text
 
 
 def safe_token(value):
@@ -51,7 +78,8 @@ def analyze(text):
     try:
         report = json.loads(text)
     except json.JSONDecodeError:
-        if text.lstrip().startswith(('{', '[')):
+        # A JSON report is an object; a text log may start with a [timestamp] (#240).
+        if text.lstrip().startswith('{'):
             raise ValueError('Invalid JSON report') from None
         report = None
     if report is None:
@@ -79,11 +107,15 @@ def analyze(text):
         age = device.get('probeAgeMinutes')
         if device.get('source') == 'widget-probe':
             findings.append(('Model/firmware source', 'Reported by the Vetro widget' + (f'; last probe about {age} min before export' if type(age) is int and 0 <= age < 10**7 else '; probe age unknown') + ' (not read live)'))
+        if device.get('modelSource') == 'service-api':
+            findings.append(('Model source', "Read by the Vetro service from the TV's local API; the widget probe had not arrived"))
         if device.get('firmwareSource') == 'service-read':
             findings.append(('Firmware source', 'Read from the TV by the Vetro service; the widget probe had not arrived'))
         tizen = device.get('tizenVersion')
-        if isinstance(tizen, str) and re.fullmatch(r'\d{1,2}\.\d{1,2}\.\d{1,2}', tizen):
+        if isinstance(tizen, str) and re.fullmatch(r'\d{1,2}\.\d{1,2}(?:\.\d{1,3}){0,2}', tizen):
             findings.append(('Tizen version', tizen))
+        else:
+            findings.append(('Tizen version', 'Unknown (not reported by this TV or this package)'))
         revision = report.get('sourceRevision')
         if isinstance(revision, str) and re.fullmatch(r'[a-f0-9]{40}', revision):
             dirty = report.get('sourceDirty')
@@ -96,6 +128,28 @@ def analyze(text):
         running = p.get('running')
         findings.append(('Vetro service', 'Reported running at capture time' if running is True else 'Reported stopped' if running is False else 'Unknown'))
         findings.append(('Persistence / background execution', 'Unknown; requires a new cold boot without manually opening Vetro'))
+        meta = p.get('serviceMetadata')
+        if meta in SERVICE_METADATA:
+            findings.append(('Boot-start key in the TV registry', SERVICE_METADATA[meta]))
+        upd = data('selfUpdate')
+        reg = upd.get('registry') if isinstance(upd.get('registry'), dict) else None
+        if reg is not None:
+            version = safe_token(reg.get('version')) if reg.get('version') else 'unknown version'
+            findings.append(('Version in the TV registry', ('Written (' + version + ')' if reg.get('ok') is True else 'Write failed') + (', changed' if reg.get('changed') is True else '')))
+        # Since 0.7.6: the last input switch asked through Vetro and the tuner's teletext hand-over, fixed words and numbers only.
+        switch = data('launcher').get('inputSwitch')
+        if isinstance(switch, dict) and switch.get('via') in INPUT_SWITCH_VIA:
+            ms = switch.get('ms')
+            took = f', {ms} ms' if type(ms) is int and 0 <= ms <= 999999 else ''
+            findings.append(('Last input switch through Vetro', ('Confirmed ' if switch.get('ok') is True else 'Not confirmed ' if switch.get('ok') is False else 'Outcome unknown, ') + INPUT_SWITCH_VIA[switch['via']] + took))
+        events = data('tuner').get('events')
+        if isinstance(events, list):
+            lines = [e.get('line') for e in events if isinstance(e, dict) and isinstance(e.get('line'), str)]
+            passed = [re.fullmatch(r"teletext: no page after the press, XF86TTXMIX passed on to Samsung's app rc=(-?\d{1,6})", l) for l in lines]
+            passed = [m.group(1) for m in passed if m]
+            kept = sum(1 for l in lines if l.startswith('teletext: not passed on ('))
+            if passed or kept:
+                findings.append(('Teletext key passed on by the tuner', f'{len(passed)} time(s)' + (f' (return codes {", ".join(sorted(set(passed)))})' if passed else '') + (f'; {kept} time(s) not needed or not possible' if kept else '')))
         net = data('network')
         services = net.get('services', [])
         active = any(isinstance(x, dict) and x.get('state') in ('ready', 'online') for x in services) if isinstance(services, list) else False
@@ -103,6 +157,7 @@ def analyze(text):
         probe = data('probe')
         reach = probe.get('serviceReach', {})
         findings.append(('Loopback service probe', 'Succeeded when probed' if isinstance(reach, dict) and reach.get('available') is True else 'Unknown or failed'))
+        findings.append(('TV screen checks', screen_progress(probe.get('screen'))))
         inventory = data('inventory').get('apps')
         if isinstance(inventory, list):
             findings.append(('App components', str(len(inventory))))
@@ -222,7 +277,8 @@ def issue_matches(issue):
 
 
 def report_text(body):
-    links = re.findall(r'https://github\.com/[^\s<>)\]]+', body)
+    # A link at the end of a sentence keeps its full stop out of the URL (#240).
+    links = [url.rstrip('.,;:!?') for url in re.findall(r'https://github\.com/[^\s<>)\]]+', body)]
     attachments = list(dict.fromkeys(url for url in links if attachment_url(url)))
     if len(attachments) == 1:
         return download(attachments[0])
@@ -249,7 +305,7 @@ def post_comment(issue, body):
     for page in range(1, 6):
         comments = api(base + f'?per_page=100&page={page}', token)
         for comment in comments:
-            if comment.get('user', {}).get('login') == 'github-actions[bot]' and comment.get('body', '').startswith(MARKER):
+            if (comment.get('user') or {}).get('login') == 'github-actions[bot]' and (comment.get('body') or '').startswith(MARKER):
                 api(f'/repos/{repo}/issues/comments/{int(comment["id"])}', token, 'PATCH', {'body': body})
                 return
         if len(comments) < 100:

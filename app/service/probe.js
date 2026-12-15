@@ -5,6 +5,7 @@
 // app inventory in memory and on disk, so the dashboard can show them.
 
 var fs = require('fs');
+var atomicFile = require('./atomic-file.js');
 
 var STORE_PATH = '/opt/usr/home/owner/share/vetro-probe.json';
 var MAX_JSON = 262144;
@@ -35,8 +36,23 @@ function load() {
     try { return JSON.parse(fs.readFileSync(STORE_PATH, 'utf8')); } catch (e) { return null; }
 }
 
+// Written next to the old file and renamed over it (#246): a power cut while saving leaves the last full report, not half of one,
+// which would read as no report at all and empty the app list until the TV page runs again.
 function save(report) {
-    try { fs.writeFileSync(STORE_PATH, JSON.stringify(report)); return true; } catch (e) { return false; }
+    try { atomicFile.write(fs, STORE_PATH, JSON.stringify(report)); return true; } catch (e) { return false; }
 }
 
-module.exports = {STORE_PATH: STORE_PATH, MAX_JSON: MAX_JSON, sanitize: sanitize, load: load, save: save};
+// The TV screen now sends what it has after the first steps and again at the end (#101, #104), and reads the package
+// list after its verdict. A report sent before the app or package list was read keeps the lists of the last report
+// that had them, so an early report does not empty the app inventory. carried names what was kept.
+function carry(previous, next) {
+    var kept = [];
+    ['apps', 'packages'].forEach(function (k) {
+        var ran = next.probe && typeof next.probe === 'object' && next.probe[k];
+        if (!ran && previous && Array.isArray(previous[k]) && previous[k].length) { next[k] = previous[k]; kept.push(k); }
+    });
+    if (kept.length) next.carried = kept; else delete next.carried;
+    return next;
+}
+
+module.exports = {STORE_PATH: STORE_PATH, MAX_JSON: MAX_JSON, sanitize: sanitize, load: load, save: save, carry: carry};

@@ -1,7 +1,8 @@
 'use strict';
+const {launchCommand}=require('../service/dock-catalog.js').hbbtvLink;
 const assert=require('assert').strict, path=require('path'), EventEmitter=require('events');
 const load=require('./service-harness.cjs'), root=path.resolve(__dirname,'..');
-let disk=JSON.stringify({rules:[{id:'remote',enabled:true,trigger:{type:'physical',value:'67'},actions:[{type:'launch',appId:'example.app'}]}]}), ready=true, node='/dev/input/event4', writesFail=false;
+let disk=JSON.stringify({rules:[{id:'remote',enabled:true,trigger:{type:'physical',value:'67'},actions:[{type:'launch',appId:'example.app'}]}]}), ready=true, pending=null, node='/dev/input/event4', writesFail=false;
 const starts=[], commands=[];
 class Bridge {
  constructor(execute,onEvent){this.onEvent=onEvent;this.current={mode:'off',connected:false};}
@@ -10,14 +11,14 @@ class Bridge {
  stop(){this.current={mode:'off',connected:false};}
  async start(device,mode,tokens){assert.ok(ready);assert.ok(device==='Smart Control'||device===node);starts.push({device,mode,tokens});this.current={mode,connected:true,device:'Smart Control',node};return this.status();}
 }
-function boot(){const timers=[];const service=load(root,{dependencies:{fs:{readFileSync:p=>p.endsWith('vetro-remap.json')?disk:'',writeFileSync:(p,s)=>{if(writesFail)throw Error('disk full');disk=s;}},'./physical-input.js':{Bridge},'./platform.js':{start(){},status:()=>({agent:{connected:ready}}),execute:cmd=>{commands.push(cmd);return Promise.resolve({exit_code:0,stdout:''});}}},setInterval:fn=>{timers.push(fn);return {unref(){}};}});service.tick=async()=>{timers.forEach(fn=>fn());await new Promise(r=>setImmediate(r));};return service;}
+function boot(){const timers=[];const service=load(root,{dependencies:{fs:{readFileSync:p=>p.endsWith('vetro-remap.json')?disk:'',writeFileSync:(p,s)=>{if(writesFail)throw Error('disk full');pending=s;},renameSync(){disk=pending;},unlinkSync(){pending=null;}},'./physical-input.js':{Bridge},'./platform.js':{start(){},status:()=>({agent:{connected:ready}}),execute:cmd=>{commands.push(cmd);return Promise.resolve({exit_code:0,stdout:''});}}},setInterval:fn=>{timers.push(fn);return {unref(){}};}});service.tick=async()=>{timers.forEach(fn=>fn());await new Promise(r=>setImmediate(r));};return service;}
 function post(service,body,url='/input'){return new Promise(resolve=>{const req=new EventEmitter();req.method='POST';req.url=url;service.router(req,{writeHead(code){this.code=code;},end(s){resolve(JSON.parse(s));}});req.emit('data',Buffer.from(JSON.stringify(body)));req.emit('end');});}
 (async()=>{
  let service=boot();await service.tick();assert.equal(starts.length,0);
  let result=await post(service,{device:node,mode:'filter'});assert.equal(result.ok,true);
  node='/dev/input/event7';ready=false;service=boot();await service.tick();assert.equal(starts.length,1);
  ready=true;await service.tick();assert.equal(starts.length,2,'saved interception must resume after restart when the adapter connects');assert.equal(service.context.physical.status().policy.mode,'filter');
- service.context.physical.onEvent({action:'down',decision:'blocked',code:67});await service.context.actionQueue;assert.ok(commands.includes('/usr/bin/app_launcher -s example.app'),'restored interception must execute the saved app shortcut');
+ service.context.physical.onEvent({action:'down',decision:'blocked',code:67});await service.context.actionQueue;assert.ok(commands.includes(launchCommand('example.app')),'restored interception must execute the saved app shortcut');
  service.context.physical.stop();await service.tick();assert.equal(starts.length,3,'helper disconnection must reconnect');
  await post(service,{device:node,mode:'observe'});await service.tick();assert.equal(starts.length,4,'listening pauses interception without clearing the preference');assert.equal(JSON.parse(disk).input.enabled,true);
  service=boot();await service.tick();assert.equal(starts.at(-1).mode,'filter','listening is not restored after boot');
