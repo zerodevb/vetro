@@ -1,3 +1,5 @@
+> **Garage Home fork.** Branch `garage` is Vetro (currently 0.7.6) plus a few additions for [Garage Home](https://github.com/zerodevb/garage-home) and [Garage Player](https://github.com/zerodevb/garage-player) (`app/service/garage-*.js`): Garage Home opens at power-on, on wake and after leaving an app; the Garage apps on the TV can use the routes they need without pairing; the phone playlist page and a playlist proxy. Turn on Vetro's **Custom launcher** with Garage Home to put it on the Home key. Vetro's pairing sign-in came from this project ([andrearicci93/vetro#9](https://github.com/andrearicci93/vetro/pull/9)). The original project is [andrearicci93/vetro](https://github.com/andrearicci93/vetro). Older states: tag `garage-0.3-final` (Vetro 0.3.2 based) and `upstream-e8553f2`. Powered by [TheGarageDevs.com](https://thegaragedevs.com).
+
 <p align="center">
   <img src="app/icon.png" alt="Vetro app icon" width="112">
 </p>
