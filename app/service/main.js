@@ -1577,6 +1577,7 @@ function handleScreenControl(req, res) {
     });
 }
 var auth = require('./auth.js');
+var garageAccess = require('./garage-access.js');
 // The Vetro app polls /auth/pending and shows the code; open it so the code is on screen.
 // A request that comes while the root agent is still connecting (a minute or so after boot) used to lose its launch
 // silently and leave the TV without a code. It is tried again every 5 seconds for as long as the code is waiting.
@@ -1593,7 +1594,14 @@ var server = http.createServer(function (req, res) {
     res.vetroGzip = GZIP_RE.test(String(req.headers && req.headers['accept-encoding'] || ''));
     // A sandboxed plugin page carries no sign-in cookie; its URL holds a session token the plugin host checks.
     if (PLUGIN_SESSION_API_RE.test(url)) return plugins.handle(req, res, url, serveJson, readBody);
-    if (auth.gate(req, res, url, {open: platform.status().mode === 'app-only', onPair: function () { showPairingCode(0); }})) return;
+    // Local change for Garage Home: the Garage apps on the TV and the phone playlist page get through without a key (garage-access.js).
+    var garageWho = garageAccess.decide(req, res, url);
+    if (garageWho === 'limited' || (garageWho === 'tv' && req.method === 'OPTIONS')) return;
+    if (!garageWho && auth.gate(req, res, url, {open: platform.status().mode === 'app-only', onPair: function () { showPairingCode(0); }})) return;
+    if (url === '/garage/setup' && req.method === 'GET') return require('./garage-inbox.js').page(req, res);
+    if (url === '/garage/inbox' && req.method === 'GET') return require('./garage-inbox.js').collect(req, res);
+    if (url === '/garage/inbox' && req.method === 'POST') return require('./garage-inbox.js').post(req, res, readJsonBody);
+    if (url === '/proxy' && req.method === 'GET') return garageWho === 'tv' ? require('./garage-proxy.js').handle(req, res) : serveJson(res, {error: 'TV apps only'}, 403);
     if (url === '/plugins' || url.indexOf('/plugins/') === 0) return plugins.handle(req, res, url, serveJson, readBody);
     if (url === '/settings-file') {
         if (req.method !== 'GET') return serveJson(res, {error:'Use GET to save the settings'}, 405);
@@ -1953,3 +1961,12 @@ var selfStartupAttempts=0,selfStartupBusy=false;var selfStartupTimer=setInterval
 // Declare allow.bgservice for the service in the registry where the launcher of this firmware asks for it (see service-metadata.js). Same moment as the
 // startup flags above: once the root agent is connected; a result of any kind ends it, only a TV that does not answer is tried again.
 var serviceMetadataAttempts=0,serviceMetadataBusy=false,serviceMetadataState=null;var serviceMetadataTimer=setInterval(function(){if(++serviceMetadataAttempts>BOOT_RETRIES){clearInterval(serviceMetadataTimer);return}if(serviceMetadataBusy||!platform.status().agent.connected||!dock.bootSettled())return;serviceMetadataBusy=true;ServiceMetadata.apply(agentExecute).then(function(r){serviceMetadataState=r.state;clearInterval(serviceMetadataTimer)}).catch(function(){}).finally(function(){serviceMetadataBusy=false})},5000);if(serviceMetadataTimer.unref)serviceMetadataTimer.unref();
+
+// Local change for Garage Home: with the Custom launcher set to Garage Home, open it at power-on and on wake, and again when leaving
+// an app drops the TV back to Live TV or Samsung's Home (see garage-autostart.js). It waits for the boot to settle like the other boot tasks.
+var garageAutostart=require('./garage-autostart.js');
+garageAutostart.start(function(){try{return dock.readState().customApp===garageAutostart.APP_ID;}catch(e){return false;}},
+    function(){return platform.status().agent.connected&&dock.bootSettled();},
+    function(appId){return runActions([{type:'launch',appId:appId}],true);},
+    function(){return agentExecute('vconftool get memory/appfw/current_fullscreen_appid',5000).then(function(r){var m=/value = (\S+)/.exec(r&&r.stdout||'');return m?m[1]:'';});},
+    function(cmd,ms){return agentExecute(cmd,ms);});
