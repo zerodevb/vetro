@@ -1,4 +1,5 @@
 'use strict';
+process.env.GARAGE_AUTOSTART_LOG = require('path').join(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'garage-')), 'autostart.log');
 // Garage Home on top of the Custom launcher: open it at power-on, and again when leaving an app falls back to the TV's own screens.
 const assert = require('assert').strict;
 const EventEmitter = require('events');
@@ -26,9 +27,11 @@ async function powerOn(foregroundApp, on) {
 }
 
 (async () => {
-  // Power-on: retried while the TV's own screens are in front, never over an app the viewer opened.
-  assert.equal((await powerOn('org.tizen.tv-viewer', true)).length, 3);
+  // Power-on: retried while the TV's own screens are in front (up to 18 tries in 2.5 min), never over an app the viewer opened.
+  assert.equal((await powerOn('org.tizen.tv-viewer', true)).length, 18);
   assert.equal((await powerOn('3201907018807.Netflix', true)).length, 1);
+  // Garage Home in front: watched, not opened again.
+  assert.equal((await powerOn('GarageHome.launcher', true)).length, 1);
   // Nothing at all unless the Custom launcher is on with Garage Home.
   assert.equal((await powerOn('org.tizen.tv-viewer', false)).length, 0);
 
@@ -52,5 +55,7 @@ async function powerOn(foregroundApp, on) {
 
   // homeGuard never throws, even without root.
   await auto.homeGuard(() => Promise.reject(new Error('agent gone')));
+  const logged = require('fs').readFileSync(process.env.GARAGE_AUTOSTART_LOG, 'utf8');
+  assert.match(logged, /service start/); assert.match(logged, /chosen by the viewer: leave it/); assert.match(logged, /the TV's own screen/);
   console.log('PASS garage autostart: power-on retries only over the TV\'s own screens, off unless the Custom launcher is Garage Home, leaving an app returns to it');
 })().catch(e => { console.error(e); process.exitCode = 1; });
